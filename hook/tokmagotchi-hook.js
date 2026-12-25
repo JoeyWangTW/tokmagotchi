@@ -9,10 +9,12 @@
 //
 // Reads a PreToolUse JSON payload on stdin, forwards it to the local hook
 // server at 127.0.0.1:27182/permission, and converts the device's allow /
-// deny decision into a 0 / 1 exit code.
+// deny decision into a 0 / 2 exit code. Claude Code only blocks the tool on
+// exit code 2 (with the reason on stderr); any other non-zero code is a
+// non-blocking error and the tool still runs.
 //
-// NOTE: Keep this file in sync with the inline copy in
-// desktop/src/main/installer.ts.
+// The desktop app's installer (desktop/src/main/installer.ts) bundles this
+// file, so this is the only copy to edit.
 
 const http = require("http");
 
@@ -24,6 +26,11 @@ function readStdin() {
     process.stdin.on("data", (c) => (data += c));
     process.stdin.on("end", () => resolve(data));
   });
+}
+
+function deny(reason) {
+  process.stderr.write(`Tokmagotchi: ${reason}\n`);
+  process.exitCode = 2;
 }
 
 function uuid() {
@@ -56,15 +63,19 @@ function uuid() {
     let chunks = "";
     res.on("data", (c) => (chunks += c));
     res.on("end", () => {
-      try {
-        const resp = JSON.parse(chunks);
-        process.exit(resp.decision === "allow" ? 0 : 1);
-      } catch {
-        process.exit(1);
+      let resp;
+      try { resp = JSON.parse(chunks); } catch { /* handled below */ }
+      if (resp?.decision === "allow") return;
+      if (resp?.decision !== "deny") {
+        deny("unexpected reply from the desktop app, denying.");
+      } else if (resp.decidedBy === "timeout") {
+        deny("no answer from the device, denying.");
+      } else {
+        deny("denied on the device.");
       }
     });
   });
-  req.on("error", () => process.exit(1));
+  req.on("error", () => deny("desktop app is not reachable, denying."));
   req.write(body);
   req.end();
 })();

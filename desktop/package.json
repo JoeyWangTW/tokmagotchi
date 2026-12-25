@@ -9,6 +9,7 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "node --test test/hook.test.mjs test/log-watcher.test.mjs",
     "package": "electron-vite build && electron-builder"
   },
   "dependencies": {
