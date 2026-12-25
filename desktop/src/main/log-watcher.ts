@@ -9,7 +9,8 @@ import { TOKEN_FEED_LARGE_THRESHOLD } from "@shared/constants";
 // Claude Code writes newline-delimited JSON logs under
 //   ~/.claude/projects/<project-hash>/logs/*.jsonl
 // We tail every .jsonl in that tree and emit a FeedEvent for each entry that
-// has a `usage` field.
+// has a `usage` field. History that predates launch is skipped, and a response
+// logged over several lines (one per content block) is only counted once.
 
 const CLAUDE_DIR = path.join(os.homedir(), ".claude", "projects");
 
@@ -25,12 +26,15 @@ interface ClaudeLogEntry {
   type?: string;
   timestamp?: string;
   usage?: ClaudeUsage;
-  message?: { usage?: ClaudeUsage; model?: string };
+  message?: { id?: string; usage?: ClaudeUsage; model?: string };
 }
 
 export class LogWatcher extends EventEmitter {
   private watcher?: FSWatcher;
   private offsets = new Map<string, number>();
+  private counted = new Map<string, number>(); // message id -> tokens already fed
+  private queue: Promise<void> = Promise.resolve();
+  private ready = false;
 
   start(): void {
     if (this.watcher) return;
@@ -44,14 +48,25 @@ export class LogWatcher extends EventEmitter {
       awaitWriteFinish: { stabilityThreshold: 200, pollInterval: 100 },
     });
 
-    this.watcher.on("add", (file) => this.readNew(file));
-    this.watcher.on("change", (file) => this.readNew(file));
+    this.watcher.on("add", (file, stats) => {
+      // Files found by the initial scan are old usage: start at their end.
+      if (!this.ready) this.offsets.set(file, stats?.size ?? fs.statSync(file).size);
+      else this.enqueue(file);
+    });
+    this.watcher.on("change", (file) => this.enqueue(file));
+    this.watcher.on("ready", () => (this.ready = true));
     console.log(`[log-watcher] watching ${CLAUDE_DIR}`);
   }
 
   stop(): void {
     this.watcher?.close();
     this.watcher = undefined;
+    this.ready = false;
+  }
+
+  // One read at a time, so overlapping events can't read the same bytes twice.
+  private enqueue(file: string) {
+    this.queue = this.queue.then(() => this.readNew(file));
   }
 
   private async readNew(file: string) {
@@ -63,14 +78,16 @@ export class LogWatcher extends EventEmitter {
         if (stat.size < last) this.offsets.set(file, 0);
         return;
       }
-      const stream = fs.createReadStream(file, { start: last, end: stat.size });
-      let tail = "";
-      for await (const chunk of stream) {
-        tail += chunk.toString("utf8");
-      }
-      this.offsets.set(file, stat.size);
+      // `end` is inclusive.
+      const stream = fs.createReadStream(file, { start: last, end: stat.size - 1 });
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) chunks.push(chunk as Buffer);
+      const data = Buffer.concat(chunks);
+      // Leave a half-written last line for the next read.
+      const complete = data.lastIndexOf("\n") + 1;
+      this.offsets.set(file, last + complete);
 
-      const lines = tail.split("\n").filter((l) => l.trim());
+      const lines = data.subarray(0, complete).toString("utf8").split("\n").filter((l) => l.trim());
       for (const line of lines) {
         let entry: ClaudeLogEntry;
         try {
@@ -82,8 +99,11 @@ export class LogWatcher extends EventEmitter {
         if (!usage) continue;
         const input = usage.input_tokens ?? 0;
         const output = usage.output_tokens ?? 0;
-        const total = input + output;
+        const id = entry.message?.id;
+        const seen = id ? this.counted.get(id) ?? 0 : 0;
+        const total = input + output - seen;
         if (total <= 0) continue;
+        if (id) this.counted.set(id, seen + total);
         const event: FeedEvent = {
           type: "token",
           size: total > TOKEN_FEED_LARGE_THRESHOLD ? "large" : "small",

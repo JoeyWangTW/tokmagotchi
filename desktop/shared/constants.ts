@@ -1,6 +1,6 @@
 // Keep in sync with firmware/main/constants.h.
 
-export const HOOK_SERVER_PORT = 27182;
+export const HOOK_SERVER_PORT = 27182;   // also in hook/tokmagotchi-hook.js
 export const DEVICE_HTTP_PORT = 8080;
 export const PERMISSION_TIMEOUT_MS = 30_000;
 export const MDNS_SERVICE_TYPE = "tokmagotchi";   // bonjour strips leading underscore

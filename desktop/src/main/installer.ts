@@ -1,72 +1,14 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { HOOK_SERVER_PORT } from "@shared/constants";
+import HOOK_SCRIPT from "../../../hook/tokmagotchi-hook.js?raw";
 
 // Installs the tokmagotchi-hook script into ~/.local/bin and registers it
 // in ~/.claude/settings.json as a PreToolUse hook.
 //
 // The hook script is tiny (stdin → HTTP POST → stdout / exit code). We ship
-// it as a Node script so the user doesn't need an extra toolchain.
-
-const HOOK_SCRIPT = `#!/usr/bin/env node
-// tokmagotchi-hook — installed by Tokmagotchi desktop.
-// Reads a Claude Code PreToolUse payload on stdin, forwards it to the
-// local hook server, and returns allow/deny via exit code.
-
-const http = require("http");
-
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = "";
-    process.stdin.on("data", (c) => (data += c));
-    process.stdin.on("end", () => resolve(data));
-  });
-}
-
-function uuid() {
-  return Math.random().toString(36).slice(2) + Date.now().toString(36);
-}
-
-(async () => {
-  const raw = await readStdin();
-  let payload = {};
-  try { payload = JSON.parse(raw); } catch { /* allow empty */ }
-
-  const body = JSON.stringify({
-    id: payload.id || uuid(),
-    tool: payload.tool_name || payload.tool || "unknown",
-    path: payload.tool_input?.file_path || payload.path,
-    command: payload.tool_input?.command || payload.command,
-    timestamp: new Date().toISOString(),
-  });
-
-  const req = http.request({
-    hostname: "127.0.0.1",
-    port: ${HOOK_SERVER_PORT},
-    path: "/permission",
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "content-length": Buffer.byteLength(body),
-    },
-  }, (res) => {
-    let chunks = "";
-    res.on("data", (c) => (chunks += c));
-    res.on("end", () => {
-      try {
-        const resp = JSON.parse(chunks);
-        process.exit(resp.decision === "allow" ? 0 : 1);
-      } catch {
-        process.exit(1);
-      }
-    });
-  });
-  req.on("error", () => process.exit(1));
-  req.write(body);
-  req.end();
-})();
-`;
+// it as a Node script so the user doesn't need an extra toolchain. The source
+// is hook/tokmagotchi-hook.js, inlined here at build time.
 
 export interface InstallResult {
   hookPath: string;
